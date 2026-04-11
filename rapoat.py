@@ -8089,7 +8089,7 @@ if __name__ == '__main__':
     print("  RAP0AT - Execution Mode Selection")
     print("="*40)
     print("  1: AI-Assisted Mode (Gemini / Claude)")
-    print("  2: AIDA + Ollama Shell Integration")
+    print("  2: AIDA + AI Shell Integration (Ollama / Gemini)")
     print("="*40)
     
     mode = input("  Enter your choice (1 or 2): ")
@@ -8195,9 +8195,47 @@ if __name__ == '__main__':
         asyncio.run(run_attack_sequence(target, session_cookies, output_handler, config_file, ai_enabled=ai_enabled, scan_type=selected_scan_type))
         
     elif mode == '2':
-        print("\n[+] AIDA + Ollama Shell Integration Activated")
-        # TODO: Run the .sh file here
-        pass
+        print("\n[+] AIDA + AI Shell Integration Activated")
+        
+        print("\n  [?] Select AI Engine for AIDA:")
+        print("    1: Ollama (Local - Qwen 2.5 Coder)")
+        print("    2: Gemini (Cloud - Google AI)")
+        
+        ai_choice = input("  Enter your choice (1 or 2): ")
+        
+        rapoat_dir = os.path.dirname(os.path.abspath(__file__))
+        aida_dir = os.path.join(rapoat_dir, '..', 'AIDA')
+        
+        if ai_choice == '1':
+            print("  [INFO] Launching AIDA + Ollama integration...")
+            setup_script = os.path.join(rapoat_dir, 'setup_ollama_aida.sh')
+            start_script = os.path.join(aida_dir, 'start_aida_ollama.sh')
+        elif ai_choice == '2':
+            print("  [INFO] Launching AIDA + Gemini integration...")
+            setup_script = os.path.join(rapoat_dir, 'setup_gemini_aida.sh')
+            start_script = os.path.join(aida_dir, 'start_aida_gemini.sh')
+        else:
+            print("  [ERROR] Invalid choice. Exiting.")
+            sys.exit(1)
+            
+        os.chdir(aida_dir)
+        
+        # 만약 start 스크립트가 없다면 먼저 setup 스크립트를 실행하여 생성
+        if not os.path.exists(start_script):
+            if os.path.exists(setup_script):
+                print(f"  [INFO] First time setup. Running {os.path.basename(setup_script)}...")
+                os.system(f"bash {os.path.basename(setup_script)}")
+            else:
+                print(f"  [ERROR] Setup script not found: {setup_script}")
+                sys.exit(1)
+                
+        # 생성된(또는 이미 존재하는) start 스크립트를 실행
+        if os.path.exists(start_script):
+            print(f"  [INFO] Executing {os.path.basename(start_script)}...")
+            os.system(f"bash {os.path.basename(start_script)}")
+        else:
+            print(f"  [ERROR] Start script was not created: {start_script}")
+            sys.exit(1)
 
     else:
         print("  [ERROR] Invalid mode selected. Exiting.")

@@ -1,143 +1,176 @@
-#!/bin/bash
-# ==============================================================================
-# AIDA + Ollama 자동화 설정 및 연동 스크립트 (Kali Linux 권장)
-# ==============================================================================
-
+#!/usr/bin/env bash
 set -e
 
-# 설정할 기본 모델 (코드 작성 및 보안 도구 분석에 뛰어난 Qwen 2.5 Coder 모델 사용)
-DEFAULT_MODEL="qwen2.5-coder:7b"
+# 스크립트 위치 기준으로 AIDA 디렉토리 경로 계산 (상위 디렉토리의 AIDA 폴더)
+AIDA_DIR=$(realpath "$(dirname "$0")/../AIDA")
 OLLAMA_API_URL="http://127.0.0.1:11434/v1"
+DEFAULT_MODEL="qwen2.5-coder:7b"
 
 echo "======================================================="
 echo " AIDA + 로컬 Ollama(완전 무료/오프라인) 연동 설정 시작"
+echo " (AIDA 경로: $AIDA_DIR)"
 echo "======================================================="
 
-# 1. Ollama 설치 확인 및 자동 설치
+if [ ! -f "$AIDA_DIR/start.sh" ]; then
+    echo "오류: AIDA 디렉토리를 찾을 수 없습니다: $AIDA_DIR"
+    exit 1
+fi
+
+# 1. Ollama 설치 확인
 if ! command -v ollama &> /dev/null; then
-    echo "[*] 로컬에 Ollama가 설치되어 있지 않습니다. 다운로드 및 설치를 진행합니다..."
+    echo "[*] Ollama를 설치합니다..."
     curl -fsSL https://ollama.com/install.sh | sh
 else
-    echo "[+] Ollama가 이미 설치되어 있습니다."
+    echo "[*] Ollama가 이미 설치되어 있습니다."
 fi
 
 # 2. Ollama 서비스 시작
-echo "[*] Ollama 서비스 상태를 확인합니다..."
-if systemctl is-active --quiet ollama; then
-    echo "[+] Ollama 서비스가 실행 중입니다."
-else
+if ! systemctl is-active --quiet ollama; then
     echo "[*] Ollama 서비스를 시작합니다..."
     sudo systemctl enable ollama || true
     sudo systemctl start ollama || true
     sleep 3
 fi
 
-# 3. 모델 다운로드 여부 확인 및 자동 다운로드
-echo "[*] 기본 모델($DEFAULT_MODEL) 존재 여부를 확인합니다..."
+# 3. 모델 다운로드
 if ! ollama list | grep -q "${DEFAULT_MODEL%:*} "; then
-    echo "[*] 모델이 없습니다. $DEFAULT_MODEL 모델을 다운로드합니다. (시간이 걸릴 수 있습니다)"
+    echo "[*] 모델($DEFAULT_MODEL) 다운로드 중..."
     ollama pull "$DEFAULT_MODEL"
-else
-    echo "[+] $DEFAULT_MODEL 모델이 이미 준비되어 있습니다."
 fi
 
-# 4. AIDA 연동을 위한 Qwen CLI 설치
+# 4. Qwen CLI 설치
 if ! command -v qwen &> /dev/null; then
-    echo "[*] AIDA와 로컬 모델 연동에 필요한 Qwen CLI를 설치합니다..."
+    echo "[*] Qwen CLI를 설치합니다..."
     if command -v npm &> /dev/null; then
-        sudo npm install -g @qwen-code/qwen-code@latest
+        npm install -g @qwen-code/qwen-code@latest || sudo npm install -g @qwen-code/qwen-code@latest || true
     else
-        bash -c "$(curl -fsSL https://qwen-code-assets.oss-cn-hangzhou.aliyuncs.com/installation/install-qwen.sh)"
+        echo "[!] 오류: npm이 설치되어 있지 않아 Qwen CLI를 설치할 수 없습니다."
+        exit 1
     fi
-    echo "[+] Qwen CLI 설치 완료."
 else
-    echo "[+] Qwen CLI가 이미 설치되어 있습니다."
+    echo "[*] Qwen CLI가 이미 설치되어 있습니다."
 fi
 
-# 5. AIDA + Ollama 완벽 연동 실행 스크립트 생성 (1.sh 방식 적용)
-LAUNCHER_SCRIPT="start_aida_ollama.sh"
+# 5. 실행 스크립트 생성 (1.sh 스타일 적용)
+LAUNCHER_SCRIPT="$AIDA_DIR/start_aida_ollama.sh"
 echo "[*] AIDA 자동 실행 및 AI 터미널 연동 스크립트($LAUNCHER_SCRIPT)를 생성합니다..."
 
 cat << 'EOF' > "$LAUNCHER_SCRIPT"
 #!/usr/bin/env bash
-set -e
+set -Eeuo pipefail
 
-MODEL="qwen2.5-coder:7b"
-BASE_URL="http://127.0.0.1:11434/v1"
-API_KEY="ollama"
+AIDA_DIR=$(realpath "$(dirname "$0")")
+BACKEND_DIR="$AIDA_DIR/backend"
+START_SCRIPT="$AIDA_DIR/start.sh"
+
 FRONTEND_URL="http://localhost:5173"
 BACKEND_HEALTH_URL="http://localhost:8000/health"
+OLLAMA_API_URL="http://127.0.0.1:11434/v1"
+DEFAULT_MODEL="qwen2.5-coder:7b"
 
-echo "=================================================="
-echo "로컬 Ollama($MODEL)와 함께 AIDA를 시작합니다..."
-echo "=================================================="
+MAX_RETRIES=2
+TIMESTAMP="$(date '+%Y%m%d_%H%M%S')"
+LOG_BASE_DIR="$AIDA_DIR/logs/$TIMESTAMP"
+LOG_FILE="$LOG_BASE_DIR/log.txt"
+OLLAMA_SESSION_LOG="$LOG_BASE_DIR/ollama-session.txt"
+LATEST_LINK="$AIDA_DIR/logs/latest"
 
-# AIDA 디렉토리에서 실행하는지 확인
-if [ ! -f "start.sh" ]; then
-    echo "오류: 이 스크립트는 AIDA 최상위 디렉토리에서 실행해야 합니다."
-    exit 1
-fi
+mkdir -p "$LOG_BASE_DIR"
+ln -sfn "$LOG_BASE_DIR" "$LATEST_LINK"
 
-log() {
-  printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*"
-}
+exec > >(tee -a "$LOG_FILE") 2>&1
+
+log() { printf '[%s] %s\n' "$(date '+%H:%M:%S')" "$*"; }
+warn() { printf '[%s] [WARN] %s\n' "$(date '+%H:%M:%S')" "$*" >&2; }
+fail() { printf '[%s] [ERROR] %s\n' "$(date '+%H:%M:%S')" "$*" >&2; exit 1; }
 
 wait_http_ok() {
   local url="$1"
   local name="$2"
-  local tries="${3:-40}"
-  local delay="${4:-2}"
-
-  for ((i=1; i<=tries; i++)); do
+  for ((i=1; i<=40; i++)); do
     if curl -fsS "$url" >/dev/null 2>&1; then
       log "$name is ready: $url"
       return 0
     fi
-    sleep "$delay"
+    sleep 2
   done
   return 1
 }
 
-# 1. AIDA 백그라운드 구동 (자동 Yes 응답 처리)
-log "AIDA(start.sh) 스크립트 구동을 확인 및 시작합니다..."
-# docker compose로 구동되는 AIDA를 백그라운드에서 초기화
-printf 'y\n' | ./start.sh >/dev/null 2>&1 &
+restart_stack() {
+  log "Restarting stack"
+  cd "$AIDA_DIR"
+  docker compose down || true
+  sleep 2
+}
 
-# 2. 서비스 헬스 체크 대기
-log "백엔드 및 프론트엔드 연결을 대기합니다..."
-if wait_http_ok "$BACKEND_HEALTH_URL" "Backend" 40 2 && wait_http_ok "$FRONTEND_URL" "Frontend" 40 2; then
-  log "AIDA 서비스가 모두 준비되었습니다."
-else
-  echo "오류: AIDA 서비스가 정상적으로 시작되지 않았습니다."
-  exit 1
+start_aida_once() {
+  log "Starting AIDA"
+  cd "$AIDA_DIR"
+  printf 'y\n' | ./start.sh
+}
+
+start_aida_with_retry() {
+  local attempt=1
+  while (( attempt <= MAX_RETRIES )); do
+    log "Startup attempt $attempt / $MAX_RETRIES"
+    if start_aida_once; then
+      if wait_http_ok "$BACKEND_HEALTH_URL" "Backend" && \
+         wait_http_ok "$FRONTEND_URL" "Frontend"; then
+        log "AIDA services are healthy"
+        return 0
+      fi
+    fi
+    warn "Startup attempt $attempt failed"
+    if (( attempt < MAX_RETRIES )); then
+      restart_stack
+      log "Retrying after failure..."
+    fi
+    ((attempt++))
+  done
+  return 1
+}
+
+echo "============================================================"
+echo " AIDA + OLLAMA LAUNCHER (Automated Flow)"
+echo " Logs: $LOG_FILE"
+echo "============================================================"
+
+if ! start_aida_with_retry; then
+  fail "AIDA failed to start after $MAX_RETRIES attempts."
 fi
 
-# 3. 자동으로 웹 컨트롤 브라우저 열기
 if command -v xdg-open >/dev/null 2>&1; then
-    log "웹 컨트롤 브라우저 오픈: $FRONTEND_URL"
-    nohup xdg-open "$FRONTEND_URL" >/dev/null 2>&1 &
+  log "Opening browser: $FRONTEND_URL"
+  nohup xdg-open "$FRONTEND_URL" >/dev/null 2>&1 &
 elif command -v open >/dev/null 2>&1; then
-    log "웹 컨트롤 브라우저 오픈: $FRONTEND_URL"
-    nohup open "$FRONTEND_URL" >/dev/null 2>&1 &
+  log "Opening browser: $FRONTEND_URL"
+  nohup open "$FRONTEND_URL" >/dev/null 2>&1 &
+else
+  warn "xdg-open and open not found; cannot open browser automatically"
 fi
 
-# 4. 터미널 AI 명령 대화창 실행
-log "Ollama 모델과 연동된 터미널 AI 명령 대화창을 실행합니다..."
-sleep 1
+cat <<MSG
 
-# AIDA의 Qwen CLI 모드를 사용하여 Ollama 모델로 직접 터미널 UI 실행
-python3 aida.py --cli qwen \
-    --base-url "$BASE_URL" \
-    --api-key "$API_KEY" \
-    --model "$MODEL" \
-    "$@"
+============================================================
+READY
+============================================================
+Frontend: $FRONTEND_URL
+Logs: $LOG_FILE
+Ollama Session Log: $OLLAMA_SESSION_LOG
+
+Next in AI Terminal:
+  (Interactive command prompt)
+============================================================
+
+MSG
+
+log "Launching AI Terminal (qwen) in interactive mode"
+cd "$AIDA_DIR"
+script -q -f -c "python3 aida.py --cli qwen --base-url \"$OLLAMA_API_URL\" --api-key \"ollama\" --model \"$DEFAULT_MODEL\"" "$OLLAMA_SESSION_LOG"
 EOF
 
 chmod +x "$LAUNCHER_SCRIPT"
 
-echo "======================================================="
-echo "[+] 모든 설정이 성공적으로 완료되었습니다!"
-echo "[+] 이제 다음 명령어로 언제든지 웹 브라우저와 AI 터미널을 동시에 실행할 수 있습니다:"
-echo ""
-echo "    ./$LAUNCHER_SCRIPT"
-echo "======================================================="
+echo "[+] 설정 완료! 바로 자동 웹/터미널 플로우를 실행합니다..."
+exec "$LAUNCHER_SCRIPT"
